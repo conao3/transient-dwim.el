@@ -52,15 +52,21 @@ Press =M-== or run =M-x transient-dwim-dispatch=.
 
 The menu will display commands relevant to your current context, whether that's a specific major mode, active minor mode, or installed package.
 
+In the Magit menu, press =c= to open Magit's commit menu and set arguments for a commit.
+
 ** Supported Modes and Packages
 
 | Category   | Mode/Package                     |
 |------------+----------------------------------|
 | Major Mode | dired-mode (built-in)            |
 |            | image-dired-thumbnail-mode       |
+|            | org-mode (built-in)              |
+|            | emacs-lisp-mode (built-in)        |
 |            | neotree-mode                     |
+|            | ein:notebooklist-mode            |
 |            | magit-mode                       |
 | Minor Mode | origami-mode                     |
+|            | ein:notebook-mode                |
 | Packages   | [[https://github.com/magit/magit][magit]]                            |
 |            | [[https://github.com/jaypei/emacs-neotree][neotree]]                          |
 |            | [[https://github.com/conao3/dired-git.el][dired-git]]                        |
@@ -121,10 +127,10 @@ Contributions are welcome. Please open an issue or submit a pull request.
    export PATH="$HOME/.cask/bin:$PATH"
    #+end_src
 
-2. Run the tests:
+2. Run the lint checks and tests:
 
    #+begin_src shell
-   make test
+   make lint test
    #+end_src
 
 * License

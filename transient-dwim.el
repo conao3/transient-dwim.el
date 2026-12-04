@@ -19,7 +19,7 @@
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with this program.  If not, see <http://www.gnu.org/licenses/>
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
@@ -41,8 +41,9 @@
 
 ;;; Code:
 
-(require 'seq)
-(require 'subr-x)
+(eval-when-compile
+  (require 'cl-lib)
+  (require 'format-spec))
 (require 'transient)
 
 (defgroup transient-dwim nil
@@ -60,32 +61,36 @@
 (declare-function magit-commit-amend "magit")
 (declare-function magit-commit-extend "magit")
 (declare-function magit-branch-and-checkout "magit")
+(declare-function magit-local-branch-p "magit")
 (declare-function magit-get-current-branch "magit")
+(declare-function magit-checkout "magit")
+(declare-function magit-pull-from-upstream "magit")
 
 ;;; Magit
 (defun transient-dwim-magit-commit-all ()
-  "Commit via magit with --all argument."
+  "Create a Magit commit with all modified and deleted tracked files."
   (interactive)
   (magit-commit-create '("--all")))
 
 (defun transient-dwim-magit-amend-all ()
-  "Commit via magit with --all argument."
+  "Amend the last Magit commit with all modified and deleted tracked files."
   (interactive)
   (magit-commit-amend '("--all")))
 
 (defun transient-dwim-magit-extend-all ()
-  "Commit via magit with --all argument."
+  "Extend the last Magit commit with all modified and deleted tracked files."
   (interactive)
   (magit-commit-extend '("--all")))
 
 (defun transient-dwim-magit-feature-checkout ()
-  "Checkout feature branch.
-If feature branch doesn't exist, create and checkout it."
+  "Check out the feature branch, creating it from origin/master if needed."
   (interactive)
-  (magit-branch-and-checkout "feature" "origin/master"))
+  (if (magit-local-branch-p "feature")
+      (magit-checkout "feature")
+    (magit-branch-and-checkout "feature" "origin/master")))
 
 (defun transient-dwim-magit-feature-pull-request ()
-  "Do pull request from feature branch to origin/master."
+  "Open a pull request for the current branch using hub."
   (interactive)
   (if (not (magit-get-current-branch))
       (user-error "No branch is currently checked out")
@@ -98,39 +103,59 @@ If feature branch doesn't exist, create and checkout it."
                   " && ")))))
 
 (defun transient-dwim-magit-merge-remote-master ()
-  "Checkout master and fetch, merge remote master."
+  "Check out master and pull from its upstream."
   (interactive)
   (magit-checkout "master")
   (magit-pull-from-upstream nil))
+
+(defun transient-dwim--feature-available-p (feature)
+  "Return non-nil when FEATURE is loaded or available on the load path."
+  (or (featurep feature) (locate-library (symbol-name feature))))
+
+(defun transient-dwim--image-display-this ()
+  "Display the original image for the current thumbnail."
+  (interactive)
+  (call-interactively (if (fboundp 'image-dired-display-this)
+                          'image-dired-display-this
+                        'image-dired-display-thumbnail-original-image)))
+
+(defun transient-dwim--image-display-next ()
+  "Move to the next thumbnail and display its original image."
+  (interactive)
+  (call-interactively (if (fboundp 'image-dired-display-next)
+                          'image-dired-display-next
+                        'image-dired-display-next-thumbnail-original)))
+
+(defun transient-dwim--image-display-previous ()
+  "Move to the previous thumbnail and display its original image."
+  (interactive)
+  (call-interactively (if (fboundp 'image-dired-display-previous)
+                          'image-dired-display-previous
+                        'image-dired-display-previous-thumbnail-original)))
 
 
 ;;; Main
 
 (eval-and-compile
   (defvar transient-dwim-docstring-format
-    "Transient-dwim for `%p'.
+    "Show the DWIM menu for %p.
 
-Depends packages:
+Required packages:
 %P
-URL:
-%U
-This transient command is defined by `transient-dwim--define-transient-command-multi'.
-If you want to customize this transient command, please use transient
-customize scheme, https://magit.vc/manual/transient/Modifying-Existing-Transients.html
+Package URLs:
+%U"
 
-Or, please send a Issue/PR to https://github.com/conao3/transient-dwim.el"
-
-    "The format string used to docstring for transients function.
+    "Format string for the docstrings of DWIM transient commands.
 
 The following %-sequences are supported:
   `%p': Target package name.
-  `%p': Depends packages name.
-  `%U': Depends packages URL.")
+  `%P': Names of required packages.
+  `%U': URLs of required packages.")
 
   (defun transient-dwim--create-docstring (pkg info)
     "Create docstring from PKG and transient-command-multi INFO."
     (let ((dep-pkgs-info (plist-get info :packages))
-          (docstringspec (or (plist-get :docstring info) transient-dwim-docstring-format)))
+          (docstringspec (or (plist-get info :docstring) transient-dwim-docstring-format)))
       (let ((dep-pkgs-name (mapcar (lambda (elm) (alist-get 'name elm)) dep-pkgs-info))
             (dep-pkgs-url  (mapcar (lambda (elm) (alist-get 'url elm)) dep-pkgs-info)))
         (format-spec
@@ -150,22 +175,28 @@ The following %-sequences are supported:
                     "  None\n"))))))))
 
 (defmacro transient-dwim--define-transient-command-multi (spec)
-  "Define transient command with core information from SPEC."
+  "Define transient prefixes from SPEC, loading their features on entry."
   `(prog1 'transient-dwim
      ,@(mapcar
         (lambda (elm)
-          (let ((pkg  (pop elm))
-                (info (pop elm))
-                (args elm))
-            `(transient-define-prefix ,(intern (format "transient-dwim-%s" pkg)) ()
+          (let* ((pkg (pop elm))
+                 (info (pop elm))
+                 (command (intern (format "transient-dwim-%s" pkg)))
+                 (feature (plist-get info :feature)))
+            `(transient-define-prefix ,command ()
                ,(transient-dwim--create-docstring pkg info)
-               ,@args)))
+               ,@elm
+               ,@(when feature
+                   `((interactive)
+                     (unless (require ',feature nil t)
+                       (user-error "Install %s to use this menu" ',feature))
+                     (transient-setup ',command))))))
         spec)))
 
 ;;;###autoload (autoload 'transient-dwim-dispatch "transient-dwim" nil t)
 (transient-dwim--define-transient-command-multi
  ((dispatch
-   nil
+   (:docstring "Show commands for the current mode and installed packages.")
    ["Dired-mode"
     :if-derived dired-mode
     ["Mark"
@@ -178,7 +209,7 @@ The following %-sequences are supported:
      ("m@"  "Symlinks"             dired-mark-symlinks)
      ("m&"  "Garbage files"        dired-flag-garbage-files)
      ("m#"  "Auto save files"      dired-flag-auto-save-files)
-     ("m~"  "backup files"         dired-flag-backup-files)
+     ("m~"  "Backup files"         dired-flag-backup-files)
      ("m."  "Numerical backups"    dired-clean-directory)
      ("m%"  "Regexp"               dired-mark-files-regexp)
      ("mg"  "Regexp file contents" dired-mark-files-containing-regexp)
@@ -222,7 +253,7 @@ The following %-sequences are supported:
      ("(" "  Hide detail info"     dired-hide-details-mode)
      ("i" "  Insert subdir"        dired-maybe-insert-subdir)
      ("$" "  Hide subdir"          dired-hide-subdir)
-     ("M-$" "Hide subdir all"      dired-hide-subdir)]
+     ("M-$" "Hide all subdirs"     dired-hide-all)]
     ["Attribute"
      ("R"   "Name"                 dired-do-rename)
      ("G"   "Group"                dired-do-chgrp)
@@ -233,9 +264,27 @@ The following %-sequences are supported:
      ("e"   "wdired"               wdired-change-to-wdired-mode)
      ("p"   "image-dired"          transient-dwim-dired-mode--image)
      (":"   "epa-dired"            transient-dwim-dired-mode--epa)
-     ("/"   "dired-filter"         ignore)
-     ("n"   "dired-narrow"         ignore)
-     ("V"   "dired-git"            transient-dwim-dired-mode--git)]]
+     ("/"   "Toggle filters"       dired-filter-mode
+      :if (lambda () (commandp 'dired-filter-mode)))
+     ("n"   "Narrow files"         dired-narrow
+      :if (lambda () (commandp 'dired-narrow)))
+     ("V"   "dired-git"            transient-dwim-dired-mode--git
+      :if (lambda () (transient-dwim--feature-available-p 'dired-git)))]]
+
+   ["Org"
+    :if-derived org-mode
+    [("TAB" "Cycle visibility"     org-cycle)
+     ("t" "Change TODO state"      org-todo)
+     ("n" "Next heading"           org-next-visible-heading)
+     ("p" "Previous heading"       org-previous-visible-heading)]]
+
+   ["Emacs Lisp"
+    :if-derived emacs-lisp-mode
+    [("e" "Evaluate last sexp"     eval-last-sexp)
+     ("d" "Evaluate defun"         eval-defun)
+     ("b" "Evaluate buffer"        eval-buffer)
+     ("m" "Expand macro"           pp-macroexpand-last-sexp)
+     ("c" "Check parentheses"      check-parens)]]
 
    ["Image-dired-thumbnail-mode"
     :if-derived image-dired-thumbnail-mode
@@ -251,7 +300,7 @@ The following %-sequences are supported:
      ("tt" " Tag"                  image-dired-tag-thumbnail)
      ("tr" " Delete tag"           image-dired-tag-thumbnail-remove)
 
-     ("RET" "Open image"           image-dired-display-thumbnail-original-image)
+     ("RET" "Open image"           transient-dwim--image-display-this)
      ("E" "  Open image external"  image-dired-thumbnail-display-external)
 
      ("l" "  Rotate left"          image-dired-rotate-thumbnail-left)
@@ -260,9 +309,9 @@ The following %-sequences are supported:
      ("R" "  Original rotate right"image-dired-rotate-original-right)
 
      ("D" "  Add description"      image-dired-thumbnail-set-image-description)
-     ("C-d" "Delete thumnail"      image-dired-delete-char)
-     ("SPC" "Show image and next"  image-dired-display-next-thumbnail-original)
-     ("DEL" "Show image and prev"  image-dired-display-previous-thumbnail-original)
+     ("C-d" "Delete thumbnail"     image-dired-delete-char)
+     ("SPC" "Show next image"      transient-dwim--image-display-next)
+     ("DEL" "Show previous image"  transient-dwim--image-display-previous)
      ("c" "  Add comment"          image-dired-comment-thumbnail)]]
 
    ["Neotree"
@@ -370,19 +419,23 @@ The following %-sequences are supported:
      ]]
 
    ["Extension"
-    [("M-=" "Magit"                transient-dwim-magit   :if (lambda () (require 'magit nil t)))
-     ("M-a" "Oj"                   transient-dwim-oj      :if (lambda () (require 'oj nil t)))
-     ("M-o" "Org"                  transient-dwim-org     :if (lambda () (require 'org nil t)))
-     ("M-O" "Origami"              transient-dwim-origami :if (lambda () (require 'origami nil t)))
-     ("M-N" "Neotree"              transient-dwim-neotree :if (lambda () (require 'neotree nil t)))]])
+    [("M-=" "Magit"                transient-dwim-magit
+      :if (lambda () (transient-dwim--feature-available-p 'magit)))
+     ("M-a" "Oj"                   transient-dwim-oj
+      :if (lambda () (transient-dwim--feature-available-p 'oj)))
+     ("M-o" "Org"                  transient-dwim-org)
+     ("M-O" "Origami"              transient-dwim-origami
+      :if (lambda () (bound-and-true-p origami-mode)))
+     ("M-N" "Neotree"              transient-dwim-neotree
+      :if (lambda () (transient-dwim--feature-available-p 'neotree)))]])
 
   (dired-mode--image
-   (:packages (((name . "image-dired (builtin)"))))
+   (:feature image-dired :packages (((name . "image-dired (builtin)"))))
    ["Commands"
     ("d"    "Open thumbnail buffer"image-dired-display-thumbs)
     ("j"    "Jump thumbnail buffer"image-dired-jump-thumbnail-buffer)
-    ("a"    "Append thumnail buffer" image-dired-display-thumbs-append)
-    ("i"    "Inline thumnail"      image-dired-dired-toggle-marked-thumbs)
+    ("a"    "Append thumbnails"   image-dired-display-thumbs-append)
+    ("i"    "Toggle thumbnails"   image-dired-dired-toggle-marked-thumbs)
     ("f"    "Display image"        image-dired-dired-display-image)
     ("x"    "Open external"        image-dired-dired-display-external)
     ("m"    "Mark via tag"         image-dired-mark-tagged-files)
@@ -392,7 +445,9 @@ The following %-sequences are supported:
     ("e"    "Edit comment/tag"     image-dired-dired-edit-comment-and-tags)])
 
   (dired-mode--git
-   (:packages (((name . "dired (builtin)"))))
+   (:feature dired-git
+    :packages (((name . "dired-git (MELPA)")
+                (url . "https://github.com/conao3/dired-git.el"))))
    [["Worktree"
      ("c"   "Commit"               dired-git-commit)
      ("S"   "Stage"                dired-git-stage)
@@ -410,7 +465,7 @@ The following %-sequences are supported:
      ("!"   "Run"                  dired-git-run)]])
 
   (dired-mode--epa
-   (:packages (((name . "epa-dired (builtin)"))))
+   (:feature epa-dired :packages (((name . "epa-dired (builtin)"))))
    ["Commands"
     ("e"    "Encrypt"              epa-dired-do-encrypt)
     ("d"    "Decrypt"              epa-dired-do-decrypt)
@@ -418,7 +473,8 @@ The following %-sequences are supported:
     ("s"    "Sign"                 epa-dired-do-sign)])
 
   (oj
-   (:packages (((name . "oj (MELPA)")
+   (:feature oj
+    :packages (((name . "oj (MELPA)")
                 (url  . "https://github.com/conao3/oj.el"))))
    [["System"
      ("i"   "Install"              oj-install-packages)
@@ -434,7 +490,8 @@ The following %-sequences are supported:
      ("p"   "Prev"                 oj-prev)]])
 
   (origami
-   (:packages (((name . "origami (MELPA)")
+   (:feature origami
+    :packages (((name . "origami (MELPA)")
                 (url  . "https://github.com/gregsexton/origami.el"))))
    [["Open/Close"
      ("s" "  Show"                 origami-show-node)
@@ -461,14 +518,16 @@ The following %-sequences are supported:
      ("q" "  Reset"                origami-reset)]])
 
   (org
-   (:pakcages (((name . "org (builtin)")
+   (:feature org
+    :packages (((name . "org (builtin)")
                 (url  . "https://orgmode.org/"))))
    [["Commands"
-     ("M-o" "capture"              org-capture)
-     ("M-a" "agenda"               org-agenda)]])
+     ("M-o" "Capture"              org-capture)
+     ("M-a" "Agenda"               org-agenda)]])
 
   (neotree
-   (:packages (((name . "neotree (MELPA)")
+   (:feature neotree
+    :packages (((name . "neotree (MELPA)")
                 (url  . "https://github.com/jaypei/emacs-neotree"))))
    [["Commands"
      ;; ("RET" "  Open"               neotree-enter)
@@ -517,22 +576,11 @@ The following %-sequences are supported:
      ]])
 
   (magit
-   (:packages (((name . "magit (MELPA)")
+   (:feature magit
+    :packages (((name . "magit (MELPA)")
                 (url  . "https://github.com/magit/magit"))))
-   ["Arguments"
-    ("-a" "Stage all modified and deleted files"   ("-a" "--all"))
-    ("-e" "Allow empty commit"                     "--allow-empty")
-    ("-v" "Show diff of changes to be committed"   ("-v" "--verbose"))
-    ("-n" "Disable hooks"                          ("-n" "--no-verify"))
-    ("-R" "Claim authorship and reset author date" "--reset-author")
-    (magit:--author :description "Override the author")
-    (7 "-D" "Override the author date" "--date=" transient-read-date)
-    ("-s" "Add Signed-off-by line"                 ("-s" "--signoff"))
-    (5 magit:--gpg-sign)
-    (magit-commit:--reuse-message)]
-
    [["Commit"
-     ("c" "  Commit"               magit-commit)
+     ("c" "  Commit menu"          magit-commit)
      ("M-=" "Commit -a"            transient-dwim-magit-commit-all)
      ("e" "  Extend"               magit-commit-extend)
      ("E" "  Extend -a"            transient-dwim-magit-extend-all)
