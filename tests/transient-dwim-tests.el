@@ -20,145 +20,238 @@
 
 ;;; Commentary:
 
-;; Test definitions for `transient-dwim'.
+;; Exercise the real menus and their keymaps in batch Emacs.
 
 
 ;;; Code:
 
-(require 'buttercup)
-(require 'dired)
-(require 'org)
+(require 'cl-lib)
+(require 'ert)
 (require 'transient-dwim)
+(require 'dired)
+(require 'image-dired)
+(require 'org)
 
-(defun transient-dwim-tests--bindings ()
-  "Initialize the dispatcher and return its active bindings."
-  (let* ((prefix 'transient-dwim-dispatch)
-         (transient--prefix (transient--init-prefix prefix nil))
-         (transient--suffixes
-          (transient--flatten-suffixes (transient--init-suffixes prefix)))
-         (transient-detect-key-conflicts t)
-         (keymap (transient--make-transient-map)))
-    (mapcar (lambda (suffix)
-              (let ((key (oref suffix key)))
-                (cons key (lookup-key keymap (kbd key)))))
-            (seq-remove (lambda (suffix) (oref suffix inactive))
-                        transient--suffixes))))
+(define-derived-mode transient-dwim-tests-org-mode org-mode "Test Org")
+(defvar ein:notebook-mode)
 
-(describe "DWIM dispatch"
-  (it "offers real Dired commands without advertising absent extensions"
-    (spy-on 'locate-library :and-return-value nil)
-    (cl-letf (((symbol-function 'dired-filter-mode) nil)
-              ((symbol-function 'dired-narrow) nil))
-      (with-temp-buffer
-        (setq major-mode 'dired-mode)
-        (let ((bindings (transient-dwim-tests--bindings)))
-          (expect (alist-get "mm" bindings nil nil #'equal) :to-be 'dired-mark)
-          (expect (alist-get "M-$" bindings nil nil #'equal) :to-be 'dired-hide-all)
+(defmacro transient-dwim-tests--with-buffer (&rest body)
+  "Run BODY in a selected buffer with real Transient key handling."
+  (declare (indent 0) (debug t))
+  `(save-window-excursion
+     (with-temp-buffer
+       (switch-to-buffer (current-buffer))
+       (let ((transient-detect-key-conflicts t))
+         (unwind-protect
+             (progn ,@body)
+           (dotimes (_ 2)
+             (when (eq (key-binding (kbd "C-g")) 'transient-quit-one)
+               (execute-kbd-macro (kbd "C-g")))))))))
+
+(defun transient-dwim-tests--keys (prefix)
+  "Assert that PREFIX has unique, interactive keys and return them."
+  ;; Before Transient 0.13, inactive suffix objects are omitted entirely.
+  (let ((inactive-slot 'inactive) keys)
+    (dolist (suffix (transient-suffixes prefix))
+      (unless (and (slot-exists-p suffix inactive-slot)
+                   (eieio-oref suffix inactive-slot))
+        (let* ((key (oref suffix key))
+               (event (if (stringp key) (kbd key) key))
+               (command (oref suffix command)))
+          (ert-info ((format "In %S, key %s invokes %S" prefix key command))
+            (should (commandp command))
+            (should-not (member event keys)))
+          (push event keys))))
+    keys))
+
+(ert-deftest transient-dwim-test-dired-dispatch ()
+  (transient-dwim-tests--with-buffer
+    (setq major-mode 'dired-mode)
+    (let (marked)
+      (cl-letf (((symbol-function 'dired-mark)
+                 (lambda () (interactive) (setq marked t)))
+                ((symbol-function 'dired-filter-mode) nil)
+                ((symbol-function 'dired-narrow) nil)
+                ((symbol-function 'transient-dwim--feature-available-p) #'ignore))
+        (call-interactively #'transient-dwim-dispatch)
+        (should (eq (key-binding (kbd "M-$")) 'dired-hide-all))
+        (let ((keys (transient-dwim-tests--keys 'transient-dwim-dispatch)))
           (dolist (key '("/" "n" "V"))
-            (expect (assoc key bindings) :not :to-be-truthy))))))
+            (should-not (member (kbd key) keys))))
+        (execute-kbd-macro (kbd "m m"))
+        (should marked)))))
 
-  (it "offers Dired extensions when available"
-    (spy-on 'locate-library :and-return-value "/test/dired-git.el")
+(ert-deftest transient-dwim-test-dired-extension-keys ()
+  (transient-dwim-tests--with-buffer
+    (setq major-mode 'dired-mode)
     (cl-letf (((symbol-function 'dired-filter-mode) (lambda () (interactive)))
-              ((symbol-function 'dired-narrow) (lambda () (interactive))))
-      (with-temp-buffer
-        (setq major-mode 'dired-mode)
-        (let ((bindings (transient-dwim-tests--bindings)))
-          (expect (alist-get "/" bindings nil nil #'equal) :to-be 'dired-filter-mode)
-          (expect (alist-get "n" bindings nil nil #'equal) :to-be 'dired-narrow)
-          (expect (alist-get "V" bindings nil nil #'equal)
-                  :to-be 'transient-dwim-dired-mode--git)))))
+              ((symbol-function 'dired-narrow) (lambda () (interactive)))
+              ((symbol-function 'transient-dwim--feature-available-p)
+               (lambda (feature) (eq feature 'dired-git))))
+      (call-interactively #'transient-dwim-dispatch)
+      (should (eq (key-binding (kbd "/")) 'dired-filter-mode))
+      (should (eq (key-binding (kbd "n")) 'dired-narrow))
+      (should (eq (key-binding (kbd "V")) 'transient-dwim-dired-mode--git))
+      (transient-dwim-tests--keys 'transient-dwim-dispatch))))
 
-  (it "dispatches Org editing commands in buffers derived from Org mode"
-    (define-derived-mode transient-dwim-tests-org-mode org-mode "Test Org")
-    (with-temp-buffer
-      (transient-dwim-tests-org-mode)
-      (insert "* TODO Verify dispatch\n")
-      (goto-char (point-min))
-      (let ((command (alist-get "t" (transient-dwim-tests--bindings) nil nil #'equal))
-            (org-use-fast-todo-selection nil))
-        (call-interactively command)
-        (expect (org-get-todo-state) :to-equal "DONE"))))
+(ert-deftest transient-dwim-test-derived-org-dispatch ()
+  (transient-dwim-tests--with-buffer
+    (transient-dwim-tests-org-mode)
+    (insert "* TODO Verify dispatch\n")
+    (goto-char (point-min))
+    (let ((org-use-fast-todo-selection nil))
+      (call-interactively #'transient-dwim-dispatch)
+      (should (eq (key-binding (kbd "t")) 'org-todo))
+      (transient-dwim-tests--keys 'transient-dwim-dispatch)
+      (execute-kbd-macro (kbd "t"))
+      (should (equal (org-get-todo-state) "DONE")))))
 
-  (it "dispatches Emacs Lisp commands in Emacs Lisp buffers"
-    (with-temp-buffer
-      (emacs-lisp-mode)
-      (let ((command (alist-get "c" (transient-dwim-tests--bindings) nil nil #'equal)))
-        (expect command :to-be 'check-parens)
-        (insert "(")
-        (expect (call-interactively command) :to-throw 'user-error))))
+(ert-deftest transient-dwim-test-lisp-dispatch ()
+  (transient-dwim-tests--with-buffer
+    (emacs-lisp-mode)
+    (call-interactively #'transient-dwim-dispatch)
+    (should (eq (key-binding (kbd "c")) 'check-parens))
+    (transient-dwim-tests--keys 'transient-dwim-dispatch)
+    (insert "(")
+    (should-error (call-interactively (key-binding (kbd "c")))
+                  :type 'user-error)))
 
-  (it "keeps global commands available in a plain text buffer"
-    (with-temp-buffer
-      (text-mode)
-      (let ((bindings (transient-dwim-tests--bindings)))
-        (expect (alist-get "M-o" bindings nil nil #'equal) :to-be 'transient-dwim-org)
-        (expect (assoc "mm" bindings) :not :to-be-truthy)
-        (expect (assoc "t" bindings) :not :to-be-truthy)
-        (expect (assoc "b" bindings) :not :to-be-truthy))))
+(ert-deftest transient-dwim-test-help-from-plain-text ()
+  (transient-dwim-tests--with-buffer
+    (text-mode)
+    (use-local-map (copy-keymap (current-local-map)))
+    (local-set-key (kbd "M-=") #'transient-dwim-dispatch)
+    (execute-kbd-macro (kbd "M-="))
+    (should (eq (key-binding (kbd "M-o")) 'transient-dwim-org))
+    (let ((keys (transient-dwim-tests--keys 'transient-dwim-dispatch)))
+      (dolist (key '("mm" "t" "b"))
+        (should-not (member (kbd key) keys))))
+    (execute-kbd-macro (kbd "M-h"))
+    (should (eq (key-binding (kbd "m")) 'describe-mode))
+    (transient-dwim-tests--keys 'transient-dwim-help)
+    (execute-kbd-macro (kbd "m"))
+    (with-current-buffer (help-buffer)
+      (should (string-match-p "Text mode" (buffer-string))))))
 
-  (it "uses the thumbnail preset in Image-Dired buffers"
-    (require 'image-dired)
-    (with-temp-buffer
-      (setq major-mode 'image-dired-thumbnail-mode)
-      (expect (alist-get "RET" (transient-dwim-tests--bindings) nil nil #'equal)
-              :to-be 'transient-dwim--image-display-this)))
+(ert-deftest transient-dwim-test-image-thumbnail-dispatch ()
+  (transient-dwim-tests--with-buffer
+    (setq major-mode 'image-dired-thumbnail-mode)
+    (call-interactively #'transient-dwim-dispatch)
+    (should (eq (key-binding (kbd "RET")) 'transient-dwim--image-display-this))
+    (transient-dwim-tests--keys 'transient-dwim-dispatch)))
 
-  (it "prefers the current Image-Dired display command"
-    (cl-letf (((symbol-function 'image-dired-display-this)
-               (lambda () (interactive) 'current)))
-      (expect (call-interactively #'transient-dwim--image-display-this)
-              :to-be 'current)))
-
-  (it "falls back to the Image-Dired display command in Emacs 28"
+(ert-deftest transient-dwim-test-image-version-fallback ()
+  (cl-letf (((symbol-function 'image-dired-display-this)
+             (lambda () (interactive) 'current))
+            ((symbol-function 'image-dired-display-thumbnail-original-image)
+             (lambda () (interactive) 'legacy)))
+    (should (eq (call-interactively #'transient-dwim--image-display-this)
+                'current))
+    (cl-letf (((symbol-function 'image-dired-display-this) (lambda () nil)))
+      (should (eq (call-interactively #'transient-dwim--image-display-this)
+                  'legacy)))
     (cl-letf (((symbol-function 'image-dired-display-this) nil)
               ((symbol-function 'image-dired-display-thumbnail-original-image)
-               (lambda () (interactive) 'legacy)))
-      (expect (call-interactively #'transient-dwim--image-display-this)
-              :to-be 'legacy)))
+               nil))
+      (should-error (call-interactively #'transient-dwim--image-display-this)
+                    :type 'user-error))))
 
-  (it "loads the submenu's feature before setting up its commands"
-    (spy-on 'require :and-return-value 'dired-git)
-    (spy-on 'transient-setup :and-call-fake
-            (lambda (prefix)
-              (expect 'require :to-have-been-called-with 'dired-git nil t)
-              (expect prefix :to-be 'transient-dwim-dired-mode--git)))
-    (call-interactively #'transient-dwim-dired-mode--git)
-    (expect 'transient-setup :to-have-been-called))
+(ert-deftest transient-dwim-test-ein-dispatch-overlap ()
+  (cl-letf (((symbol-function 'ein:notebooklist-reload)
+             (lambda () (interactive)))
+            ((symbol-function 'ein:worksheet-execute-cell)
+             (lambda () (interactive)))
+            ((symbol-function 'ein:notebook-save-notebook-command)
+             (lambda () (interactive))))
+    (transient-dwim-tests--with-buffer
+      (setq major-mode 'ein:notebooklist-mode)
+      (setq-local ein:notebook-mode t)
+      (call-interactively #'transient-dwim-dispatch)
+      (should (eq (key-binding (kbd "g")) 'ein:notebooklist-reload))
+      (should-not (eq (key-binding (kbd "RET")) 'ein:worksheet-execute-cell))
+      (transient-dwim-tests--keys 'transient-dwim-dispatch))
+    (transient-dwim-tests--with-buffer
+      (setq major-mode 'ein:notebook-mode)
+      (call-interactively #'transient-dwim-dispatch)
+      (should (eq (key-binding (kbd "RET")) 'ein:worksheet-execute-cell))
+      (transient-dwim-tests--keys 'transient-dwim-dispatch))
+    (transient-dwim-tests--with-buffer
+      (text-mode)
+      (setq-local ein:notebook-mode t)
+      (call-interactively #'transient-dwim-dispatch)
+      (should (eq (key-binding (kbd "RET")) 'ein:worksheet-execute-cell))
+      (transient-dwim-tests--keys 'transient-dwim-dispatch))
+    (transient-dwim-tests--with-buffer
+      (setq major-mode 'dired-mode)
+      (setq-local ein:notebook-mode t)
+      (call-interactively #'transient-dwim-dispatch)
+      (should (eq (key-binding (kbd "s")) 'dired-sort-toggle-or-edit))
+      (transient-dwim-tests--keys 'transient-dwim-dispatch))))
 
-  (it "explains the missing dependency when a submenu is called directly"
-    (spy-on 'require :and-return-value nil)
-    (expect (call-interactively #'transient-dwim-dired-mode--git)
-            :to-throw 'user-error '("Install dired-git to use this menu")))
+(ert-deftest transient-dwim-test-built-in-submenus ()
+  (dolist (entry '((transient-dwim-org "M-o" org-capture)
+                   (transient-dwim-dired-mode--image "d" image-dired-display-thumbs)
+                   (transient-dwim-dired-mode--epa "e" epa-dired-do-encrypt)))
+    (transient-dwim-tests--with-buffer
+      (pcase-let ((`(,prefix ,key ,command) entry))
+        (call-interactively prefix)
+        (should (eq (key-binding (kbd key)) command))
+        (transient-dwim-tests--keys prefix)))))
 
-  (it "honors explicit docstrings and shows dependency metadata"
-    (expect (documentation 'transient-dwim-dispatch)
-            :to-equal "Show commands for the current mode and installed packages.")
-    (expect (documentation 'transient-dwim-org) :to-match "org (builtin)")))
+(ert-deftest transient-dwim-test-optional-submenu-rechecks-commands ()
+  (let ((original-require (symbol-function 'require))
+        (loaded nil))
+    (cl-letf (((symbol-function 'dired-git-commit) nil)
+              ((symbol-function 'dired-git-stage) nil)
+              ((symbol-function 'require)
+               (lambda (feature &optional file noerror)
+                 (if (eq feature 'dired-git)
+                     (progn
+                       (should-not file)
+                       (should noerror)
+                       (setq loaded t)
+                       (fset 'dired-git-commit (lambda () (interactive)))
+                       'dired-git)
+                   (funcall original-require feature file noerror)))))
+      (transient-dwim-tests--with-buffer
+        (call-interactively #'transient-dwim-dired-mode--git)
+        (should loaded)
+        (should (eq (key-binding (kbd "c")) 'dired-git-commit))
+        (should-not (eq (key-binding (kbd "S")) 'dired-git-stage))
+        (transient-dwim-tests--keys 'transient-dwim-dired-mode--git))
+      (fset 'dired-git-stage (lambda () (interactive)))
+      (transient-dwim-tests--with-buffer
+        (call-interactively #'transient-dwim-dired-mode--git)
+        (should (eq (key-binding (kbd "S")) 'dired-git-stage))
+        (transient-dwim-tests--keys 'transient-dwim-dired-mode--git)))))
 
-(describe "Magit shortcuts"
-  (it "uses Magit's commit prefix for selecting commit arguments"
-    (expect (transient-get-suffix 'transient-dwim-magit 'magit-commit)
-            :to-be-truthy)
-    (expect (transient-get-suffix 'transient-dwim-magit "-e") :to-throw 'error))
+(ert-deftest transient-dwim-test-absent-submenu-dependency ()
+  (let ((original-require (symbol-function 'require)))
+    (cl-letf (((symbol-function 'require)
+               (lambda (feature &optional file noerror)
+                 (unless (eq feature 'dired-git)
+                   (funcall original-require feature file noerror)))))
+      (let ((err (should-error
+                  (call-interactively #'transient-dwim-dired-mode--git)
+                  :type 'user-error)))
+        (should (equal (error-message-string err)
+                       "Install dired-git to use this menu"))))))
 
-  (it "checks out an existing feature branch"
-    (spy-on 'magit-local-branch-p :and-return-value t)
-    (spy-on 'magit-checkout)
-    (spy-on 'magit-branch-and-checkout)
-    (transient-dwim-magit-feature-checkout)
-    (expect 'magit-checkout :to-have-been-called-with "feature")
-    (expect 'magit-branch-and-checkout :not :to-have-been-called))
+(ert-deftest transient-dwim-test-magit-commit-argument-menu ()
+  (should (transient-get-suffix 'transient-dwim-magit 'magit-commit))
+  (should-error (transient-get-suffix 'transient-dwim-magit "-e")))
 
-  (it "creates the feature branch from origin/master when needed"
-    (spy-on 'magit-local-branch-p :and-return-value nil)
-    (spy-on 'magit-branch-and-checkout)
-    (transient-dwim-magit-feature-checkout)
-    (expect 'magit-branch-and-checkout :to-have-been-called-with
-            "feature" "origin/master")))
-
-;; Local Variables:
-;; indent-tabs-mode: nil
-;; End:
+(ert-deftest transient-dwim-test-magit-feature-checkout ()
+  (let (action)
+    (cl-letf (((symbol-function 'magit-checkout)
+               (lambda (&rest args) (setq action (cons 'checkout args))))
+              ((symbol-function 'magit-branch-and-checkout)
+               (lambda (&rest args) (setq action (cons 'create args))))
+              ((symbol-function 'magit-local-branch-p) (lambda (_) t)))
+      (transient-dwim-magit-feature-checkout)
+      (should (equal action '(checkout "feature")))
+      (cl-letf (((symbol-function 'magit-local-branch-p) #'ignore))
+        (transient-dwim-magit-feature-checkout)
+        (should (equal action '(create "feature" "origin/master")))))))
 
 ;;; transient-dwim-tests.el ends here

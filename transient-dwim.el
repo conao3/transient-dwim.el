@@ -112,26 +112,63 @@
   "Return non-nil when FEATURE is loaded or available on the load path."
   (or (featurep feature) (locate-library (symbol-name feature))))
 
+(defun transient-dwim--image-call (current legacy)
+  "Call the first interactive Image-Dired command among CURRENT and LEGACY."
+  (cond ((commandp current) (call-interactively current))
+        ((commandp legacy) (call-interactively legacy))
+        (t (user-error "No Image-Dired command is available for this action"))))
+
 (defun transient-dwim--image-display-this ()
   "Display the original image for the current thumbnail."
   (interactive)
-  (call-interactively (if (fboundp 'image-dired-display-this)
-                          'image-dired-display-this
-                        'image-dired-display-thumbnail-original-image)))
+  (transient-dwim--image-call 'image-dired-display-this
+                             'image-dired-display-thumbnail-original-image))
 
 (defun transient-dwim--image-display-next ()
   "Move to the next thumbnail and display its original image."
   (interactive)
-  (call-interactively (if (fboundp 'image-dired-display-next)
-                          'image-dired-display-next
-                        'image-dired-display-next-thumbnail-original)))
+  (transient-dwim--image-call 'image-dired-display-next
+                             'image-dired-display-next-thumbnail-original))
 
 (defun transient-dwim--image-display-previous ()
   "Move to the previous thumbnail and display its original image."
   (interactive)
-  (call-interactively (if (fboundp 'image-dired-display-previous)
-                          'image-dired-display-previous
-                        'image-dired-display-previous-thumbnail-original)))
+  (transient-dwim--image-call 'image-dired-display-previous
+                             'image-dired-display-previous-thumbnail-original))
+
+(defun transient-dwim--ein-notebook-p ()
+  "Return non-nil for an EIN notebook without another major-mode preset."
+  (and (or (derived-mode-p 'ein:notebook-mode)
+           (bound-and-true-p ein:notebook-mode))
+       (not (derived-mode-p 'dired-mode 'org-mode 'emacs-lisp-mode
+                            'image-dired-thumbnail-mode 'neotree-mode
+                            'ein:notebooklist-mode))))
+
+(defun transient-dwim--available-children (children)
+  "Return Transient CHILDREN whose optional commands are interactive.
+Rebuild nested groups without changing the stored layout, so a command
+that is defined later can appear the next time the prefix is opened."
+  (delq nil
+        (mapcar (lambda (child)
+                  (cond
+                   ((vectorp child)
+                    ;; Both layout formats store group children last.
+                    (let* ((index (1- (length child)))
+                           (entries (transient-dwim--available-children
+                                     (aref child index))))
+                      (when entries
+                        (let ((group (copy-sequence child)))
+                          (aset group index entries)
+                          group))))
+                   ((consp child)
+                    ;; Older Transient versions use (LEVEL CLASS PLIST).
+                    (let* ((props (if (integerp (car child))
+                                      (nth 2 child)
+                                    (cdr child)))
+                           (command (plist-get props :command)))
+                      (and (or (not command) (commandp command)) child)))
+                   (t child)))
+                children)))
 
 
 ;;; Main
@@ -316,6 +353,7 @@ The following %-sequences are supported:
 
    ["Neotree"
     :if-derived neotree-mode
+    :setup-children transient-dwim--available-children
     ["Commands"
      ("RET" "  Open"               neotree-enter)
      ("M-RET" "Open external"      neotree-open-file-in-system-application)
@@ -362,13 +400,15 @@ The following %-sequences are supported:
 
    ["EIN list"
     :if-derived ein:notebooklist-mode
+    :setup-children transient-dwim--available-children
     [("g" "Refresh list"           ein:notebooklist-reload)
      ("n" "New notebook"           ein:notebooklist-new-notebook-with-name)
      ("/" "New scratch notebook"   ein:notebooklist-new-notebook)
      ("l" "Login"                  ein:notebooklist-login)]]
 
    ["EIN"
-    :if (lambda () (bound-and-true-p ein:notebook-mode))
+    :if transient-dwim--ein-notebook-p
+    :setup-children transient-dwim--available-children
     ["File"
      ("#" "Close"                  ein:notebook-close)
      ("o" "Open"                   ein:notebook-open)
@@ -419,7 +459,8 @@ The following %-sequences are supported:
      ]]
 
    ["Extension"
-    [("M-=" "Magit"                transient-dwim-magit
+    [("M-h" "Help"                 transient-dwim-help)
+     ("M-=" "Magit"                transient-dwim-magit
       :if (lambda () (transient-dwim--feature-available-p 'magit)))
      ("M-a" "Oj"                   transient-dwim-oj
       :if (lambda () (transient-dwim--feature-available-p 'oj)))
@@ -428,6 +469,15 @@ The following %-sequences are supported:
       :if (lambda () (bound-and-true-p origami-mode)))
      ("M-N" "Neotree"              transient-dwim-neotree
       :if (lambda () (transient-dwim--feature-available-p 'neotree)))]])
+
+  (help
+   (:docstring "Show ways to inspect the current Emacs buffer and its commands.")
+   ["Describe"
+    ("m" "Current mode"            describe-mode)
+    ("b" "Active bindings"         describe-bindings)
+    ("k" "Key binding"             describe-key)
+    ("f" "Function"                describe-function)
+    ("v" "Variable"                describe-variable)])
 
   (dired-mode--image
    (:feature image-dired :packages (((name . "image-dired (builtin)"))))
@@ -448,7 +498,9 @@ The following %-sequences are supported:
    (:feature dired-git
     :packages (((name . "dired-git (MELPA)")
                 (url . "https://github.com/conao3/dired-git.el"))))
-   [["Worktree"
+   [:class transient-columns
+    :setup-children transient-dwim--available-children
+    ["Worktree"
      ("c"   "Commit"               dired-git-commit)
      ("S"   "Stage"                dired-git-stage)
      ("U"   "Unstage"              dired-git-unstage)
@@ -476,7 +528,9 @@ The following %-sequences are supported:
    (:feature oj
     :packages (((name . "oj (MELPA)")
                 (url  . "https://github.com/conao3/oj.el"))))
-   [["System"
+   [:class transient-columns
+    :setup-children transient-dwim--available-children
+    ["System"
      ("i"   "Install"              oj-install-packages)
      ("s"   "Open shell"           oj-open-shell)
      ("l"   "Login"                oj-login)
@@ -493,7 +547,9 @@ The following %-sequences are supported:
    (:feature origami
     :packages (((name . "origami (MELPA)")
                 (url  . "https://github.com/gregsexton/origami.el"))))
-   [["Open/Close"
+   [:class transient-columns
+    :setup-children transient-dwim--available-children
+    ["Open/Close"
      ("s" "  Show"                 origami-show-node)
      ("S" "  Only show"            origami-show-only-node)
      ("o" "  Open"                 origami-open-node)
@@ -529,7 +585,9 @@ The following %-sequences are supported:
    (:feature neotree
     :packages (((name . "neotree (MELPA)")
                 (url  . "https://github.com/jaypei/emacs-neotree"))))
-   [["Commands"
+   [:class transient-columns
+    :setup-children transient-dwim--available-children
+    ["Commands"
      ;; ("RET" "  Open"               neotree-enter)
      ;; ("M-RET" "Open external"      neotree-open-file-in-system-application)
      ;; ("SPC" "  Quick Look"         neotree-quick-look)
@@ -579,7 +637,9 @@ The following %-sequences are supported:
    (:feature magit
     :packages (((name . "magit (MELPA)")
                 (url  . "https://github.com/magit/magit"))))
-   [["Commit"
+   [:class transient-columns
+    :setup-children transient-dwim--available-children
+    ["Commit"
      ("c" "  Commit menu"          magit-commit)
      ("M-=" "Commit -a"            transient-dwim-magit-commit-all)
      ("e" "  Extend"               magit-commit-extend)

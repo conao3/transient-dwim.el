@@ -22,6 +22,9 @@ PACKAGE_NAME := transient-dwim
 REPO_NAME    := transient-dwim.el
 
 EMACS        ?= emacs
+CASK         ?= cask
+EMACS_BATCH   = $(if $(strip $(CASK)),$(CASK) exec )$(EMACS) -Q --batch
+LINT_EMACS    = $(if $(strip $(CASK)),$(CASK) emacs --batch,$(EMACS_BATCH))
 ELS          := $(PACKAGE_NAME).el
 export EMACS
 
@@ -51,28 +54,30 @@ help:
 	$(info ========)
 	$(info   - make clean    # Clean compiled files)
 	$(info )
-	$(info This Makefile required `cask`)
+	$(info Set CASK= for an offline run with dependencies already on the load path.)
 	$(info See https://github.com/$(REPO_USER)/$(REPO_NAME)#contribution)
 	$(info )
 
 ##############################
 
 deps:
-	cask install
+ifneq ($(strip $(CASK)),)
+	$(CASK) install
+endif
 
 ##############################
 
 build: deps
-	cask exec $(EMACS) -Q --batch --eval '(setq byte-compile-error-on-warn t)' \
+	$(EMACS_BATCH) --eval '(setq byte-compile-error-on-warn t)' \
 		-f batch-byte-compile $(ELS)
 
 lint: deps
-	cask emacs --batch -l package-lint -f package-lint-batch-and-exit $(ELS)
-	$(EMACS) -Q --batch -l cl-lib -l checkdoc --eval \
+	$(LINT_EMACS) -l package-lint -f package-lint-batch-and-exit $(ELS)
+	$(EMACS_BATCH) -l cl-lib -l checkdoc --eval \
 		"(cl-letf (((symbol-function 'warn) #'error)) (checkdoc-file \"$(ELS)\"))"
 
 test: build
-	cask exec buttercup -L .
+	$(EMACS_BATCH) -L . -l tests/$(PACKAGE_NAME)-tests.el -f ert-run-tests-batch-and-exit
 
 clean:
 	rm -rf $(ELS:%.el=%.elc) .cask

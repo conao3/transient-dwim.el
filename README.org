@@ -50,7 +50,16 @@ Or with leaf:
 
 Press =M-== or run =M-x transient-dwim-dispatch=.
 
-The menu will display commands relevant to your current context, whether that's a specific major mode, active minor mode, or installed package.
+The menu shows commands for the current major mode and relevant minor modes.
+Optional package commands are shown only when available; the packages do not
+need to be loaded manually before opening their submenus.
+
+Press =M-h= inside the dispatcher to describe the current mode, active key
+bindings, a key, a function, or a variable. This help menu is also available in
+buffers without a dedicated preset.
+
+If an EIN notebook minor mode overlaps another supported major mode (including
+the EIN notebook list), the major mode's commands take precedence.
 
 In the Magit menu, press =c= to open Magit's commit menu and set arguments for a commit.
 
@@ -64,7 +73,6 @@ In the Magit menu, press =c= to open Magit's commit menu and set arguments for a
 |            | emacs-lisp-mode (built-in)        |
 |            | neotree-mode                     |
 |            | ein:notebooklist-mode            |
-|            | magit-mode                       |
 | Minor Mode | origami-mode                     |
 |            | ein:notebook-mode                |
 | Packages   | [[https://github.com/magit/magit][magit]]                            |
@@ -78,28 +86,12 @@ To modify the built-in menus, see the [[https://github.com/magit/transient/blob/
 
 Contributions for new menus or improvements are welcome via pull request.
 
-* Creating Custom Menus
-
-To create a transient menu for a package, you can generate a list of interactive functions:
+For example, add an Apropos command to the Help menu:
 
 #+begin_src emacs-lisp
-(ppp-list
- (cl-flet ((get-summary (str) (replace-regexp-in-string "\\(.*\\)\n.*" "\\1" str)))
-   (let (elm info)
-     (with-current-buffer "neotree.el"  ; target package buffer
-       (save-excursion
-         (goto-char (point-min))
-         (while (setq elm (ignore-errors (read (current-buffer))))
-           (pcase elm
-             (`(,(or 'defun 'cl-defun) ,fn ,args (interactive) . ,body)
-              (push `(,fn . "") info))
-             (`(,(or 'defun 'cl-defun) ,fn ,args (interactive . ,_) . ,body)
-              (push `(,fn . "") info))
-             (`(,(or 'defun 'cl-defun) ,fn ,args ,docstring (interactive) . ,body)
-              (push `(,fn . ,(get-summary docstring)) info))
-             (`(,(or 'defun 'cl-defun) ,fn ,args ,docstring (interactive . ,_) . ,body)
-              (push `(,fn . ,(get-summary docstring)) info))))))
-     (mapcar (lambda (elm) `("" ,(cdr elm) ,(car elm))) (nreverse info)))))
+(with-eval-after-load 'transient-dwim
+  (transient-append-suffix 'transient-dwim-help "b"
+    '("a" "Search command names" apropos-command)))
 #+end_src
 
 For easier debugging, enable key conflict detection:
@@ -132,6 +124,12 @@ Contributions are welcome. Please open an issue or submit a pull request.
    #+begin_src shell
    make lint test
    #+end_src
+
+The tests use Emacs's built-in ERT framework. If a suitable Transient is
+already on your load path, run ~make CASK= test~ without downloading
+dependencies. For offline linting, also put =package-lint= and its dependencies
+on the load path and run ~make CASK= lint~. A different Emacs can be selected
+with ~EMACS=/path/to/emacs~.
 
 * License
 
