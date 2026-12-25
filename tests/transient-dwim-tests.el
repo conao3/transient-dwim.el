@@ -225,6 +225,31 @@
         (should (eq (key-binding (kbd "S")) 'dired-git-stage))
         (transient-dwim-tests--keys 'transient-dwim-dired-mode--git)))))
 
+;; Adding a dynamic group relies on the documented `:setup-children' keyword.
+(ert-deftest transient-dwim-test-optional-submenu-keeps-dynamic-group ()
+  (let* ((prefix 'transient-dwim-dired-mode--git)
+         (original-require (symbol-function 'require))
+         (layout (copy-tree (get prefix 'transient--layout) t)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'dired-git-commit)
+                   (lambda () (interactive)))
+                  ((symbol-function 'transient-dwim-tests--dynamic-children)
+                   (lambda (_)
+                     (transient-parse-suffixes
+                      prefix '(("C-a" "Dynamic" apropos-command)))))
+                  ((symbol-function 'require)
+                   (lambda (feature &optional file noerror)
+                     (or (eq feature 'dired-git)
+                         (funcall original-require feature file noerror)))))
+          (transient-append-suffix prefix '(0 -1)
+            ["Dynamic" :setup-children transient-dwim-tests--dynamic-children])
+          (transient-dwim-tests--with-buffer
+            (call-interactively prefix)
+            (should (eq (key-binding (kbd "C-a")) 'apropos-command))
+            (should (eq (key-binding (kbd "c")) 'dired-git-commit))
+            (transient-dwim-tests--keys prefix)))
+      (put prefix 'transient--layout layout))))
+
 (ert-deftest transient-dwim-test-absent-submenu-dependency ()
   (let ((original-require (symbol-function 'require)))
     (cl-letf (((symbol-function 'require)

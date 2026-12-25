@@ -147,16 +147,22 @@
 (defun transient-dwim--available-children (children)
   "Return Transient CHILDREN whose optional commands are interactive.
 Rebuild nested groups without changing the stored layout, so a command
-that is defined later can appear the next time the prefix is opened."
+that is defined later can appear the next time the prefix is opened.
+Keep groups that compute their own children with `:setup-children'."
   (delq nil
         (mapcar (lambda (child)
                   (cond
                    ((vectorp child)
-                    ;; Both layout formats store group children last.
+                    ;; Both layout formats store group children last,
+                    ;; after the properties.
                     (let* ((index (1- (length child)))
-                           (entries (transient-dwim--available-children
-                                     (aref child index))))
-                      (when entries
+                           (dynamic (plist-get (aref child (1- index))
+                                               :setup-children))
+                           (entries (if dynamic
+                                        (aref child index)
+                                      (transient-dwim--available-children
+                                       (aref child index)))))
+                      (when (or dynamic entries)
                         (let ((group (copy-sequence child)))
                           (aset group index entries)
                           group))))
