@@ -279,4 +279,110 @@
         (transient-dwim-magit-feature-checkout)
         (should (equal action '(create "feature" "origin/master")))))))
 
+(ert-deftest transient-dwim-test-magit-feature-pull-request ()
+  (let (username push-remote remotes command)
+    (cl-letf (((symbol-function 'magit-get-current-branch)
+               (lambda () "feature"))
+              ((symbol-function 'magit-get) (lambda (&rest _) username))
+              ((symbol-function 'magit-get-push-remote)
+               (lambda (&rest _) push-remote))
+              ((symbol-function 'magit-remote-p)
+               (lambda (name)
+                 (cl-assert (stringp name))
+                 (and (member name remotes) t)))
+              ((symbol-function 'shell-command)
+               (lambda (cmd &rest _) (setq command cmd))))
+      (pcase-dolist
+          (`(,name ,push ,existing ,expected)
+           '(("login" nil ("origin" "login")
+              ": && git push login && hub pull-request &")
+             ("login" "origin" ("origin" "login")
+              ": && git push login && hub pull-request &")
+             ("login" nil ("origin")
+              "hub fork --remote-name login && git push login && hub pull-request &")
+             ("Test User" "fork" ("origin" "fork")
+              ": && git push fork && hub pull-request &")
+             (nil "fork" ("origin" "fork")
+              ": && git push fork && hub pull-request &")
+             ("Test User" nil ("origin") nil)
+             ("Test User" "missing" ("origin") nil)
+             (nil nil ("origin") nil)))
+        (setq username name push-remote push remotes existing command nil)
+        (ert-info ((format "user.name %S, push remote %S, remotes %S"
+                           name push existing))
+          (if expected
+              (transient-dwim-magit-feature-pull-request)
+            (should-error (transient-dwim-magit-feature-pull-request)
+                          :type 'user-error))
+          (should (equal command expected)))))))
+
+(defun transient-dwim-tests--git (&rest args)
+  "Run Git with ARGS in `default-directory' and return its trimmed output."
+  (with-temp-buffer
+    (let ((status (apply #'call-process "git" nil t nil args)))
+      (ert-info ((format "git %S: %s" args (buffer-string)))
+        (should (eql status 0))))
+    (string-trim (buffer-string))))
+
+(ert-deftest transient-dwim-test-magit-merge-remote-master ()
+  (skip-unless (and (executable-find "git") (require 'magit nil t)))
+  (let* ((root (file-name-as-directory
+                (make-temp-file "transient-dwim-tests-" t)))
+         (work (expand-file-name "work/" root))
+         (process-environment
+          (append (list (concat "HOME=" root)
+                        "GIT_CONFIG_NOSYSTEM=1"
+                        "GIT_AUTHOR_NAME=Test" "GIT_AUTHOR_EMAIL=test@example.com"
+                        "GIT_COMMITTER_NAME=Test"
+                        "GIT_COMMITTER_EMAIL=test@example.com")
+                  process-environment))
+         (default-directory root)
+         (buffers (buffer-list)))
+    (unwind-protect
+        (progn
+          (transient-dwim-tests--git "init" "-q" "--bare" "remote.git")
+          (transient-dwim-tests--git "init" "-q" "work")
+          (let ((default-directory work))
+            (transient-dwim-tests--git "checkout" "-q" "-b" "master")
+            (write-region "base" nil "file" nil 'silent)
+            (transient-dwim-tests--git "add" "file")
+            (transient-dwim-tests--git "commit" "-q" "-m" "base")
+            (transient-dwim-tests--git "remote" "add" "origin" "../remote.git")
+            (transient-dwim-tests--git "push" "-q" "-u" "origin" "master")
+            ;; Leave a commit on the remote master that is missing locally.
+            (transient-dwim-tests--git
+             "commit" "-q" "--allow-empty" "-m" "remote")
+            (transient-dwim-tests--git "push" "-q")
+            (transient-dwim-tests--git "reset" "-q" "--hard" "HEAD~")
+            (transient-dwim-tests--git "checkout" "-q" "-b" "topic")
+            (write-region "topic" nil "file" nil 'silent)
+            (transient-dwim-tests--git "commit" "-q" "-a" "-m" "topic")
+            (transient-dwim-tests--git "push" "-q" "-u" "origin" "topic")
+
+            ;; A failed checkout must not pull into the topic branch.
+            (write-region "dirty" nil "file" nil 'silent)
+            (should-error (transient-dwim-magit-merge-remote-master)
+                          :type 'user-error)
+            (should (equal (magit-get-current-branch) "topic"))
+            (should-not (process-live-p magit-this-process))
+            (transient-dwim-tests--git "checkout" "-q" "--" "file")
+
+            ;; Slow the checkout down, so that a pull that does not wait for it
+            ;; always sees the topic branch.
+            (write-region "file filter=slow" nil ".git/info/attributes" nil 'silent)
+            (transient-dwim-tests--git
+             "config" "filter.slow.smudge" "sleep 0.5; cat")
+            (transient-dwim-magit-merge-remote-master)
+            (with-timeout (30 (ert-fail "The pull did not finish"))
+              (while (process-live-p magit-this-process)
+                (accept-process-output magit-this-process 0.1)))
+            (should (equal (magit-get-current-branch) "master"))
+            (should (equal (transient-dwim-tests--git "log" "--format=%s")
+                           "remote\nbase"))))
+      (dolist (buffer (buffer-list))
+        (unless (memq buffer buffers)
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buffer))))
+      (delete-directory root t))))
+
 ;;; transient-dwim-tests.el ends here

@@ -56,6 +56,7 @@
 ;;; Functions
 
 (declare-function magit-get "magit")
+(declare-function magit-get-push-remote "magit")
 (declare-function magit-remote-p "magit")
 (declare-function magit-commit-create "magit")
 (declare-function magit-commit-amend "magit")
@@ -65,6 +66,7 @@
 (declare-function magit-get-current-branch "magit")
 (declare-function magit-checkout "magit")
 (declare-function magit-pull-from-upstream "magit")
+(declare-function magit-run-git "magit")
 
 ;;; Magit
 (defun transient-dwim-magit-commit-all ()
@@ -90,22 +92,42 @@
     (magit-branch-and-checkout "feature" "origin/master")))
 
 (defun transient-dwim-magit-feature-pull-request ()
-  "Open a pull request for the current branch using hub."
+  "Open a pull request for the current branch using hub.
+Push to the remote named after the Git variable `user.name', or else to
+the configured push remote.  If neither exists and `user.name' could be
+a GitHub login, fork the repository and add a remote with that name."
   (interactive)
   (if (not (magit-get-current-branch))
       (user-error "No branch is currently checked out")
-    (let ((username (magit-get "user.name")))
+    (let* ((username (magit-get "user.name"))
+           (push-remote (magit-get-push-remote))
+           (remote (cond
+                    ((and username (magit-remote-p username)) username)
+                    ((and push-remote (magit-remote-p push-remote))
+                     push-remote)))
+           (fork (and (not remote)
+                      username
+                      (string-match-p
+                       "\\`[A-Za-z0-9][A-Za-z0-9_-]*\\'" username)
+                      username)))
+      (unless (or remote fork)
+        (user-error "No push remote is known; set `remote.pushDefault'"))
       (shell-command
        (mapconcat #'identity
-                  `(,(if (magit-remote-p username) ":" "hub fork")
-                    ,(format "git push %s" (shell-quote-argument username))
+                  `(,(if fork (format "hub fork --remote-name %s" fork) ":")
+                    ,(format "git push %s"
+                             (shell-quote-argument (or remote fork)))
                     "hub pull-request &")
                   " && ")))))
 
 (defun transient-dwim-magit-merge-remote-master ()
-  "Check out master and pull from its upstream."
+  "Check out master and pull from its upstream.
+Do not pull when the checkout fails."
   (interactive)
-  (magit-checkout "master")
+  (require 'magit)
+  ;; `magit-checkout' is asynchronous, but the pull reads the current branch.
+  (unless (eql (magit-run-git "checkout" "master") 0)
+    (user-error "Could not check out master"))
   (magit-pull-from-upstream nil))
 
 (defun transient-dwim--feature-available-p (feature)
@@ -370,39 +392,23 @@ The following %-sequences are supported:
      ("k" "    Copy filepath"      neotree-copy-filepath-to-yank-ring)
      ("P" "    Projectile"         neotree-projectile-action)]
     ["Operations"
-     ;; ("" "Rename current node as another path." neo-buffer--rename-node)
-     ;; ("" "Copies current node as another path." neo-buffer--copy-node)
-     ;; ("c" "Create"              neotree-create-node)
      ("R" "Rename"                 neotree-rename-node)
      ("C" "Copy"                   neotree-copy-node)
      ("D" "Delete"                 neotree-delete-node)
-     ;; ("" "Show (Toggle)"        neotree-toggle)
-     ;; ("" "Show"                 neotree-show)
      ("q" "Close"                  neotree-hide)
-     ;; ("" "Select"               neo-global--select-window)
-     ("g" "Refresh"                neotree-refresh)
-     ;; ("" "Do auto refresh."     neo-global--do-autorefresh)
-     ]
+     ("g" "Refresh"                neotree-refresh)]
     ["Navigate"
      ("n" "next"                   neotree-next-line)
      ("p" "previous"               neotree-previous-line)
      ("d" "down"                   neotree-select-down-node)
-     ;; ("" "Previous same level"  neotree-select-previous-sibling-node)
-     ;; ("" "Next same level"      neotree-select-next-sibling-node)
 
-     ;; ("" "Select Current buffer"neotree-find)
      ("/" "cd"                     neotree-change-root)
      ("^" "cd parent"              neotree-select-up-node)
-     ;; ("" "Show and change root" neotree-dir)
      ("%" "Collapse"               neotree-collapse-all)]
     ["Toggle"
      ("A" "Stretch"                neotree-stretch-toggle)
      ("." "Hidden files"           neotree-hidden-file-toggle)]
-    ["Misc"
-     ;; ("" "Return list of unsaved buffers from projectile buffers." neo-get-unsaved-buffers-from-projectile)
-     ;; ("" "Define the behaviors for keyboard event." neo-buffer--execute)
-     ;; ("" "Toggle the variable neo-click-changes-root." neotree-click-changes-root-toggle)
-     ]]
+    ["Misc"]]
 
    ["EIN list"
     :if-derived ein:notebooklist-mode
@@ -460,9 +466,7 @@ The following %-sequences are supported:
      ("$" "Show traceback"         ein:tb-show)
      ("f" "Open file"              ein:file-open)
      ("." "Jump definition"        ein:pytools-jump-to-source-command)
-     ("," "Jump back"              ein:pytools-jump-back-command)
-     ;; (";" "Exec cell/Show results in another buffer" ein:shared-output-show-code-cell-at-point)
-     ]]
+     ("," "Jump back"              ein:pytools-jump-back-command)]]
 
    ["Extension"
     [("M-h" "Help"                 transient-dwim-help)
@@ -593,51 +597,17 @@ The following %-sequences are supported:
                 (url  . "https://github.com/jaypei/emacs-neotree"))))
    [:class transient-columns
     :setup-children transient-dwim--available-children
-    ["Commands"
-     ;; ("RET" "  Open"               neotree-enter)
-     ;; ("M-RET" "Open external"      neotree-open-file-in-system-application)
-     ;; ("SPC" "  Quick Look"         neotree-quick-look)
-     ;; ("o2" "   Open (Horizontal)"  neotree-enter-horizontal-split)
-     ;; ("o3" "   Open (Vertical)"    neotree-enter-vertical-split)
-     ;; ("o4" "   Open (Ace window)"  neotree-enter-ace-window)
-     ;; ("k" "    Copy filepath"      neotree-copy-filepath-to-yank-ring)
-     ;; ("P" "    Projectile"         neotree-projectile-action)
-     ]
+    ["Commands"]
     ["Operations"
-     ;; ("" "Rename current node as another path." neo-buffer--rename-node)
-     ;; ("" "Copies current node as another path." neo-buffer--copy-node)
-     ;; ("c" "Create"              neotree-create-node)
-     ;; ("R" "Rename"              neotree-rename-node)
-     ;; ("C" "Copy"                neotree-copy-node)
-     ;; ("D" "Delete"              neotree-delete-node)
      ("s" "Show"                   neotree-show)
      ("q" "Close"                  neotree-hide)
-     ;; ("" "Select"               neo-global--select-window)
-     ("g" "Refresh"                neotree-refresh)
-     ;; ("" "Do auto refresh."     neo-global--do-autorefresh)
-     ]
-    ["Navigate"
-     ;; ("n" "next"                neotree-next-line)
-     ;; ("p" "previous"            neotree-previous-line)
-     ;; ("d" "down"                neotree-select-down-node)
-     ;; ("" "Previous same level"  neotree-select-previous-sibling-node)
-     ;; ("" "Next same level"      neotree-select-next-sibling-node)
-
-     ;; ("" "Select Current buffer"neotree-find)
-     ;; ("/" "cd"                  neotree-change-root)
-     ;; ("^" "cd parent"           neotree-select-up-node)
-     ;; ("" "Show and change root" neotree-dir)
-     ;; ("%" "Collapse"            neotree-collapse-all)
-     ]
+     ("g" "Refresh"                neotree-refresh)]
+    ["Navigate"]
     ["Toggle"
      ("t" "Show"                   neotree-toggle)
      ("A" "Stretch"                neotree-stretch-toggle)
      ("." "Hidden files"           neotree-hidden-file-toggle)]
-    ["Misc"
-     ;; ("" "Return list of unsaved buffers from projectile buffers." neo-get-unsaved-buffers-from-projectile)
-     ;; ("" "Define the behaviors for keyboard event." neo-buffer--execute)
-     ;; ("" "Toggle the variable neo-click-changes-root." neotree-click-changes-root-toggle)
-     ]])
+    ["Misc"]])
 
   (magit
    (:feature magit
@@ -661,15 +631,11 @@ The following %-sequences are supported:
      (")" "  PR feature"           transient-dwim-magit-feature-pull-request)
      ("M-P" "Checkout/Pull master" transient-dwim-magit-merge-remote-master)]
     ["Magit dispatch"
-     ;; ("A" "Apply"               magit-cherry-pick)
      ("b"   "Branch"               magit-branch)
      ("B"   "Bisect"               magit-bisect)
-     ;; ("c" "Commit"              magit-commit)
      ("C"   "Clone"                magit-clone)
      ("d"   "Diff"                 magit-diff)
      ("D"   "Diff (change)"        magit-diff-refresh)
-     ;; ("e" "Ediff (dwim)"        magit-ediff-dwim)
-     ;; ("E" "Ediff"               magit-ediff)
      ("f"   "Fetch"                magit-fetch)
      ("F"   "Pull"                 magit-pull)
      ("l"   "Log"                  magit-log)
@@ -685,7 +651,6 @@ The following %-sequences are supported:
      ("T"   "Note"                 magit-notes)]
     [""
      ("V"   "Revert"               magit-revert)
-     ;; ("w" "Apply patches"       magit-am)
      ("W"   "Format patches"       magit-patch)
      ("X"   "Reset"                magit-reset)
      ("y"   "Show Refs"            magit-show-refs)
